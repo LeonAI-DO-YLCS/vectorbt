@@ -6,6 +6,7 @@ from vectorbt.portfolio import fast_sim
 
 PT = 0.01
 T0 = pd.Timestamp("2024-01-01")
+M15 = pd.Timedelta(minutes=15)
 
 
 def _bars(rows):
@@ -107,7 +108,7 @@ def _m1(*rows):
 
 
 def _fine(rows, fine, **kw):
-    return fast_sim.simulate(_bars(rows), _req(**kw), PT, fine=fine).iloc[0]
+    return fast_sim.simulate(_bars(rows), _req(**kw), PT, fine, bar_length=M15).iloc[0]
 
 
 def test_long_stop_jumped_inside_bar():
@@ -124,7 +125,7 @@ def test_long_stop_jumped_inside_bar():
 def test_jump_inside_m1_row_fills_at_its_close():
     rows = [FLAT, (100, 100.2, 99.0, 99.6, 10), FLAT]
     m1 = _m1((100, 100.2, 99.9, 99.9), (99.9, 99.9, 99.0, 99.6))  # range 90 points
-    run = lambda j: fast_sim.simulate(_bars(rows), _req(1, 30), PT, m1, j).iloc[0]
+    run = lambda j: fast_sim.simulate(_bars(rows), _req(1, 30), PT, m1, j, M15).iloc[0]
     assert run(50).exit_price == pytest.approx(99.6)  # wider than 50: at the close
     assert run(100).exit_price == pytest.approx(99.8)  # not wider: at the level
 
@@ -159,23 +160,35 @@ def test_fine_quotes_decide_covered_bars():
     assert (r.exit_reason, r.exit_price) == ("target", pytest.approx(93.0))
 
 
-def test_fine_slice_ends_at_nominal_bar_close():
-    # bars 23:15 and 00:00 are consecutive present bars: a tick at 23:45 is not in 23:15
-    idx = T0 + pd.to_timedelta([0, 15, 60, 75], "min")
+@pytest.mark.parametrize(
+    ("opens", "tick"), [([0, 15, 60, 75], 45), ([0, 15, 60], 40), ([0, 15, 20, 35], 22)]
+)
+def test_fine_slice_ends_at_bar_close_or_next_open(opens, tick):
+    # a quote after the 15-minute bar's close (or after the next open) never fills it
     bars = pd.DataFrame(
-        [FLAT, (100, 100, 99, 99, 10), FLAT, FLAT],
+        [FLAT, (100, 100, 99, 99, 10)] + [FLAT] * (len(opens) - 2),
         columns=["open", "high", "low", "close", "spread"],
-        index=idx,
+        index=T0 + pd.to_timedelta(opens, "min"),
     )
-    r = fast_sim.simulate(bars, _req(1, 30, exit_bar=5), PT, _ticks_at([45], [80.0])).iloc[0]
+    r = fast_sim.simulate(
+        bars, _req(1, 30, exit_bar=5), PT, _ticks_at([tick], [80.0]), bar_length=M15
+    ).iloc[0]
     assert (r.exit_reason, r.exit_price) == ("stop", pytest.approx(99.8))
+
+
+def test_fine_needs_bar_length():
+    with pytest.raises(ValueError, match="bar_length"):
+        fast_sim.simulate(_bars([FLAT, FLAT]), _req(1, 30), PT, _ticks_at([2], [80.0]))
 
 
 def test_gap_only_suppressed_for_entry_observation():
     bars = _bars([(100, 100, 80, 85, 0), FLAT, FLAT])
-    r = fast_sim.simulate(bars, _req(1, 500), PT, _ticks_at([2], [80.0])).iloc[0]
+    run = lambda m: fast_sim.simulate(
+        bars, _req(1, 500), PT, _ticks_at([m], [80.0]), bar_length=M15
+    )
+    r = run(2).iloc[0]
     assert (r.exit_reason, r.exit_price) == ("stop", pytest.approx(80.0))
-    r = fast_sim.simulate(bars, _req(1, 500), PT, _ticks_at([0], [80.0])).iloc[0]
+    r = run(0).iloc[0]
     assert r.exit_price == pytest.approx(95.0)  # the entry quote itself is no gap
 
 

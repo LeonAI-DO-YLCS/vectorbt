@@ -191,24 +191,29 @@ def simulate(
     point: float,
     fine: pd.DataFrame | None = None,
     jump_points: float = np.inf,
+    bar_length: pd.Timedelta | None = None,
 ) -> pd.DataFrame:
     """Trade list (fx_sim's columns) for market-entry requests; same drops and exit rules as fx_sim.
 
     `fine` (optional, time-sorted, index = time): ticks (bid, ask) or M1 bars (open, high, low,
     close, spread) that resolve the bars where a stop or target is hit (see the module notes).
+    `bar_length` (required with `fine`): the length of one bar of `bars`; a bar's fine rows are
+    those from its open up to the earlier of open + bar_length and the next bar's open, exclusive.
     `jump_points` (default off): with M1 `fine`, a crossing sub-row wider than this many points
     fills at its close (see the module notes; Range Break 100: 300).
     """
     idx, n = bars.index, len(bars)
     o, h, lo, c, sp = _prices(bars, point)
-    ticks = fine is not None and "bid" in fine  # the parser follows `fine`, never `bars`
+    ticks = fine is not None and "bid" in fine  # parser follows `fine`, not `bars`
+    if fine is not None and not pd.Timedelta(bar_length or 0) > pd.Timedelta(0):
+        raise ValueError("simulate: `fine` needs a positive `bar_length`")
     fine = bars.iloc[:0] if fine is None else fine
     bts = idx.to_numpy("datetime64[ns]").astype(np.int64)
-    # each bar's fine rows end at its nominal close (open + bar length), exclusive
-    end = idx + pd.Timedelta(int(np.median(np.diff(bts))) if n > 1 else 0, "ns")
-    fb = fine.index.searchsorted(idx).astype(np.int64)
-    fe = fine.index.searchsorted(end).astype(np.int64)
+    blen = pd.Timedelta(bar_length or 0).value
+    end = np.minimum(bts + blen, np.append(bts[1:], np.iinfo(np.int64).max))
     fts = fine.index.to_numpy("datetime64[ns]").astype(np.int64)
+    fb = np.searchsorted(fts, bts).astype(np.int64)
+    fe = np.searchsorted(fts, end).astype(np.int64)
     req = requests.reset_index(drop=True)
     i0 = idx.searchsorted(req["entry_time"]).astype(np.int64)
     ok = (req["entry_time"] >= idx[0]).to_numpy() & (i0 < n - 1)
