@@ -192,6 +192,16 @@ def test_gap_only_suppressed_for_entry_observation():
     assert r.exit_price == pytest.approx(95.0)  # the entry quote itself is no gap
 
 
+@pytest.mark.parametrize(
+    ("side", "quotes", "fill"), [(1, [100.0, 80.0], 80.0), (-1, [100.0, 120.0], 120.1)]
+)
+def test_second_quote_in_the_entry_millisecond_is_a_new_price(side, quotes, fill):
+    bars = _bars([(100, 120, 80, 100, 0), FLAT, FLAT])
+    fine = pd.DataFrame({"bid": quotes, "ask": np.add(quotes, 0.1)}, index=[T0, T0])
+    r = fast_sim.simulate(bars, _req(side, 500), PT, fine, bar_length=M15).iloc[0]
+    assert (r.exit_reason, r.exit_price) == ("stop", pytest.approx(fill))
+
+
 def test_extra_bid_column_in_bars_is_ignored():
     rows = [FLAT, (100, 100.2, 99.0, 99.6, 10), FLAT]
     plain = _one(rows, side=1, stop=30)

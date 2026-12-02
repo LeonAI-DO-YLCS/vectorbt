@@ -15,7 +15,9 @@ Fill rules:
   rules, and the first one that hits decides; the coarse high/low is not used there. A bar with
   no fine rows uses the coarse rules. Trail and breakeven levels still move only after a whole
   coarse bar, never inside it (also with fine data). Gap pricing is off only for the entry
-  observation itself (a fine row at the entry bar's open). A sub-row that opens beyond the level fills at its open (a jump: the first
+  observation itself (the first fine row, when it is at the entry bar's open; a second row in
+  the same millisecond is a new price). Limit: bar opens within one bar length of
+  pd.Timestamp.max (year 2262) are not supported with `fine`. A sub-row that opens beyond the level fills at its open (a jump: the first
   price past the level, worse for a stop, better for a target); otherwise it fills at the level.
   Ticks (columns bid, ask; prices) are the exact path: a long exits at the bid, a short at the
   ask. M1 bars (open, high, low, close, spread in points) are the fallback; an M1 bar can still
@@ -143,7 +145,7 @@ def _run(
                 for m in range(fb[j], fe[j]):
                     s2, t2, g2 = _hit(
                         buy, fo[m], fh[m], fl[m], fc[m], fsp[m], pt, spx[0], tpx,
-                        j == i and fts[m] <= bts[j],  # only the entry observation
+                        j == i and m == fb[j] and fts[m] <= bts[j],  # the entry row only
                     )  # fmt: skip
                     if s2 or t2:
                         sh, th, g = s2, t2, g2
