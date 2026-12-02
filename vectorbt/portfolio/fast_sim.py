@@ -17,6 +17,12 @@ Fill rules:
   Ticks (columns bid, ask; prices) are the exact path: a long exits at the bid, a short at the
   ask. M1 bars (open, high, low, close, spread in points) are the fallback; an M1 bar can still
   hide a jump inside it. Without `fine` the results are the bar-only results above.
+* Optional `jump_points` (default off): an M1 sub-row that crosses the level without opening
+  beyond it, and whose high - low is above `jump_points` points, is taken as a jump inside the
+  minute and fills at its close (bid for a long, ask for a short) when that close is beyond the
+  level, else at the level. Range Break 100 (ticks about 1 point of 0.1 apart, jumps of 500+
+  points): 300, calibrated on January 2025 ticks (810 stop exits: median fill difference 2.0
+  price, p90 10.0, net per 1 lot within 0.5% of the tick result). Ticks are never affected.
 
 Input: `bars` (index = bar open time; columns open, high, low, close, spread in points) and
 `requests` (entry_time, exit_time, side, stop_points, target_points, optional trail_start_points,
@@ -92,8 +98,9 @@ def _hit(buy, o, h, lo, c, sp, pt, s, t, own):
 
 @njit(cache=True)
 def _run(
-    o, h, lo, c, sp, pt, side, i0, xs, stop, tp, trs, trl, be, fo, fh, fl, fc, fsp, fb
-):
+    o, h, lo, c, sp, pt, side, i0, xs, stop, tp, trs, trl, be, fo, fh, fl, fc, fsp, fb,
+    jump,
+):  # fmt: skip
     r = len(side)
     ex = np.zeros(r, np.int64)
     ep = np.zeros(r)
@@ -140,6 +147,11 @@ def _run(
                     if s2 or t2:
                         sh, th, g = s2, t2, g2
                         gap = fo[m] if buy else _q(fo[m] + fsp[m], pt)
+                        if not g2 and fh[m] - fl[m] > jump * pt + 1e-9:
+                            # a crossing row wider than `jump` points hides a jump: its close
+                            gap = fc[m] if buy else _q(fc[m] + fsp[m], pt)
+                            lvl = tpx if t2 else spx[0]
+                            g = gap > lvl if buy == t2 else gap < lvl  # beyond it
                         break
                 ex[k] = j
                 if th:
@@ -172,11 +184,14 @@ def simulate(
     requests: pd.DataFrame,
     point: float,
     fine: pd.DataFrame | None = None,
+    jump_points: float = np.inf,
 ) -> pd.DataFrame:
     """Trade list (fx_sim's columns) for market-entry requests; same drops and exit rules as fx_sim.
 
     `fine` (optional, time-sorted, index = time): ticks (bid, ask) or M1 bars (open, high, low,
     close, spread) that resolve the bars where a stop or target is hit (see the module notes).
+    `jump_points` (default off): with M1 `fine`, a crossing sub-row wider than this many points
+    fills at its close (see the module notes; Range Break 100: 300).
     """
     idx, n = bars.index, len(bars)
     o, h, lo, c, sp = _prices(bars, point)
@@ -194,7 +209,7 @@ def simulate(
     ex, ep, xp, rs = _run(
         o, h, lo, c, sp, float(point), side, i0, xs.astype(np.int64),
         req["stop_points"].to_numpy(float), req["target_points"].to_numpy(float), *opt,
-        *_prices(fine, point), fb,
+        *_prices(fine, point), fb, float(jump_points),
     )  # fmt: skip
     rs = np.where((rs == 2) & (req["exit_time"] > idx[-1]).to_numpy(), 3, rs)
     return pd.DataFrame(

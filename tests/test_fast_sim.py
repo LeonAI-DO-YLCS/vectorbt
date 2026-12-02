@@ -121,6 +121,14 @@ def test_long_stop_jumped_inside_bar():
     assert _fine(rows, m1, side=1, stop=30).exit_price == pytest.approx(99.8)
 
 
+def test_jump_inside_m1_row_fills_at_its_close():
+    rows = [FLAT, (100, 100.2, 99.0, 99.6, 10), FLAT]
+    m1 = _m1((100, 100.2, 99.9, 99.9), (99.9, 99.9, 99.0, 99.6))  # range 90 points
+    run = lambda j: fast_sim.simulate(_bars(rows), _req(1, 30), PT, m1, j).iloc[0]
+    assert run(50).exit_price == pytest.approx(99.6)  # wider than 50: at the close
+    assert run(100).exit_price == pytest.approx(99.8)  # not wider: at the level
+
+
 def test_short_stop_jumped_fills_at_ask():
     rows = [FLAT, (100, 101, 99.9, 100.5, 10), FLAT]
     assert _one(rows, side=-1, stop=30).exit_price == pytest.approx(100.3)
