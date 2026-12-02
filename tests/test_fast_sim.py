@@ -143,6 +143,50 @@ def test_target_jumped_fills_better():
     assert (r.exit_reason, r.exit_price) == ("target", pytest.approx(100.9))
 
 
+def _ticks_at(minutes, bids, spread=0.1):
+    idx = T0 + pd.to_timedelta(minutes, "min")
+    return pd.DataFrame({"bid": bids, "ask": np.add(bids, spread)}, index=idx)
+
+
+def test_fine_quotes_decide_covered_bars():
+    # asks stay 101: the coarse bid + 10.0 spread must not create a short stop at 105
+    rows = [FLAT, (100, 100, 100, 100, 1000), FLAT]
+    r = _fine(rows, _ticks(100.0, 100.0, spread=1.0), side=-1, stop=500, exit_bar=2)
+    assert r.exit_reason == "time"
+    # real ask 93 hits the 95 target although coarse low + spread (96.1) does not
+    rows = [FLAT, (100, 100, 96, 96, 10), FLAT]
+    r = _fine(rows, _ticks(100.0, 92.9), side=-1, stop=1000, tp=500, exit_bar=2)
+    assert (r.exit_reason, r.exit_price) == ("target", pytest.approx(93.0))
+
+
+def test_fine_slice_ends_at_nominal_bar_close():
+    # bars 23:15 and 00:00 are consecutive present bars: a tick at 23:45 is not in 23:15
+    idx = T0 + pd.to_timedelta([0, 15, 60, 75], "min")
+    bars = pd.DataFrame(
+        [FLAT, (100, 100, 99, 99, 10), FLAT, FLAT],
+        columns=["open", "high", "low", "close", "spread"],
+        index=idx,
+    )
+    r = fast_sim.simulate(bars, _req(1, 30, exit_bar=5), PT, _ticks_at([45], [80.0])).iloc[0]
+    assert (r.exit_reason, r.exit_price) == ("stop", pytest.approx(99.8))
+
+
+def test_gap_only_suppressed_for_entry_observation():
+    bars = _bars([(100, 100, 80, 85, 0), FLAT, FLAT])
+    r = fast_sim.simulate(bars, _req(1, 500), PT, _ticks_at([2], [80.0])).iloc[0]
+    assert (r.exit_reason, r.exit_price) == ("stop", pytest.approx(80.0))
+    r = fast_sim.simulate(bars, _req(1, 500), PT, _ticks_at([0], [80.0])).iloc[0]
+    assert r.exit_price == pytest.approx(95.0)  # the entry quote itself is no gap
+
+
+def test_extra_bid_column_in_bars_is_ignored():
+    rows = [FLAT, (100, 100.2, 99.0, 99.6, 10), FLAT]
+    plain = _one(rows, side=1, stop=30)
+    bars = _bars(rows).assign(bid=100.0)
+    r = fast_sim.simulate(bars, _req(1, 30), PT).iloc[0]
+    assert (r.exit_reason, r.exit_price) == (plain.exit_reason, plain.exit_price)
+
+
 def test_end_of_data_exit():
     rows = [FLAT, (100, 100.2, 99.9, 100.1, 10), (100.1, 100.3, 100.0, 100.2, 10)]
     t = fast_sim.simulate(_bars(rows), _req(1, 500, exit_bar=50), PT)

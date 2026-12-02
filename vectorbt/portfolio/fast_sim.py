@@ -10,9 +10,12 @@ Fill rules:
 * Breakeven and trail use the best price up to the previous bar, then move the stop.
 * A time exit fills at the exit bar's open; an exit time past the data fills at the last bar
   (reason "end_of_data").
-* Optional `fine` data resolves only a bar where a stop, trail, breakeven or target level is hit:
-  its sub-rows inside that bar are walked in time order with the same rules, and the first one
-  that hits decides. A sub-row that opens beyond the level fills at its open (a jump: the first
+* Optional `fine` data decides every bar it covers (rows from the bar open up to its nominal
+  close, open + bar length, exclusive): its sub-rows are walked in time order with the same
+  rules, and the first one that hits decides; the coarse high/low is not used there. A bar with
+  no fine rows uses the coarse rules. Trail and breakeven levels still move only after a whole
+  coarse bar, never inside it (also with fine data). Gap pricing is off only for the entry
+  observation itself (a fine row at the entry bar's open). A sub-row that opens beyond the level fills at its open (a jump: the first
   price past the level, worse for a stop, better for a target); otherwise it fills at the level.
   Ticks (columns bid, ask; prices) are the exact path: a long exits at the bid, a short at the
   ask. M1 bars (open, high, low, close, spread in points) are the fallback; an M1 bar can still
@@ -98,8 +101,8 @@ def _hit(buy, o, h, lo, c, sp, pt, s, t, own):
 
 @njit(cache=True)
 def _run(
-    o, h, lo, c, sp, pt, side, i0, xs, stop, tp, trs, trl, be, fo, fh, fl, fc, fsp, fb,
-    jump,
+    o, h, lo, c, sp, pt, side, i0, xs, stop, tp, trs, trl, be, fo, fh, fl, fc, fsp, fb, fe,
+    fts, bts, jump,
 ):  # fmt: skip
     r = len(side)
     ex = np.zeros(r, np.int64)
@@ -133,16 +136,14 @@ def _run(
                 xp[k] = o[xs[k]] if buy else _q(o[xs[k]] + sp[xs[k]], pt)
                 rs[k] = 2
                 break
-            sh, th, g = _hit(
-                buy, o[j], h[j], lo[j], c[j], sp[j], pt, spx[0], tpx, j == i
-            )
-            if th or sh:
-                gap = o[j] if buy else _q(o[j] + sp[j], pt)
-                # finer data: the first sub-row inside this bar that hits decides
-                for m in range(fb[j], fb[j + 1]):
+            gap = o[j] if buy else _q(o[j] + sp[j], pt)
+            if fb[j] < fe[j]:
+                # fine data covers this bar: its sub-rows decide, the first one that hits
+                sh = th = g = False
+                for m in range(fb[j], fe[j]):
                     s2, t2, g2 = _hit(
                         buy, fo[m], fh[m], fl[m], fc[m], fsp[m], pt, spx[0], tpx,
-                        j == i and m == fb[j],
+                        j == i and fts[m] <= bts[j],  # only the entry observation
                     )  # fmt: skip
                     if s2 or t2:
                         sh, th, g = s2, t2, g2
@@ -153,6 +154,11 @@ def _run(
                             lvl = tpx if t2 else spx[0]
                             g = gap > lvl if buy == t2 else gap < lvl  # beyond it
                         break
+            else:
+                sh, th, g = _hit(
+                    buy, o[j], h[j], lo[j], c[j], sp[j], pt, spx[0], tpx, j == i
+                )
+            if th or sh:
                 ex[k] = j
                 if th:
                     rs[k] = 1
@@ -167,9 +173,9 @@ def _run(
     return ex, ep, xp, rs
 
 
-def _prices(df, point):
+def _prices(df, point, ticks=False):
     """(open, high, low, close, spread) arrays in price units on the point grid; ticks: bid, ask."""
-    if "bid" in df:
+    if ticks:
         b = np.rint(df["bid"].to_numpy(float) / point) * point
         return b, b, b, b, np.rint(df["ask"].to_numpy(float) / point) * point - b
     o, h, lo, c = (
@@ -195,8 +201,14 @@ def simulate(
     """
     idx, n = bars.index, len(bars)
     o, h, lo, c, sp = _prices(bars, point)
+    ticks = fine is not None and "bid" in fine  # the parser follows `fine`, never `bars`
     fine = bars.iloc[:0] if fine is None else fine
-    fb = np.append(fine.index.searchsorted(idx), len(fine)).astype(np.int64)
+    bts = idx.to_numpy("datetime64[ns]").astype(np.int64)
+    # each bar's fine rows end at its nominal close (open + bar length), exclusive
+    end = idx + pd.Timedelta(int(np.median(np.diff(bts))) if n > 1 else 0, "ns")
+    fb = fine.index.searchsorted(idx).astype(np.int64)
+    fe = fine.index.searchsorted(end).astype(np.int64)
+    fts = fine.index.to_numpy("datetime64[ns]").astype(np.int64)
     req = requests.reset_index(drop=True)
     i0 = idx.searchsorted(req["entry_time"]).astype(np.int64)
     ok = (req["entry_time"] >= idx[0]).to_numpy() & (i0 < n - 1)
@@ -209,7 +221,7 @@ def simulate(
     ex, ep, xp, rs = _run(
         o, h, lo, c, sp, float(point), side, i0, xs.astype(np.int64),
         req["stop_points"].to_numpy(float), req["target_points"].to_numpy(float), *opt,
-        *_prices(fine, point), fb, float(jump_points),
+        *_prices(fine, point, ticks), fb, fe, fts, bts, float(jump_points),
     )  # fmt: skip
     rs = np.where((rs == 2) & (req["exit_time"] > idx[-1]).to_numpy(), 3, rs)
     return pd.DataFrame(
