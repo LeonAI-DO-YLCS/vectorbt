@@ -90,6 +90,51 @@ def test_trail_stops_out():
     assert r.exit_price == pytest.approx(100.3)
 
 
+def _ticks(*bids, spread=0.1):
+    """Ticks one minute apart inside bar 1 (from T0 + 15 min)."""
+    idx = T0 + pd.Timedelta(minutes=15) + pd.to_timedelta(range(len(bids)), "min")
+    return pd.DataFrame({"bid": bids, "ask": np.add(bids, spread)}, index=idx)
+
+
+def _m1(*rows):
+    """M1 sub-bars inside bar 1: rows (open, high, low, close), spread 10 points."""
+    idx = T0 + pd.Timedelta(minutes=15) + pd.to_timedelta(range(len(rows)), "min")
+    return pd.DataFrame(
+        [r + (10,) for r in rows],
+        columns=["open", "high", "low", "close", "spread"],
+        index=idx,
+    )
+
+
+def _fine(rows, fine, **kw):
+    return fast_sim.simulate(_bars(rows), _req(**kw), PT, fine=fine).iloc[0]
+
+
+def test_long_stop_jumped_inside_bar():
+    rows = [FLAT, (100, 100.2, 99.0, 99.6, 10), FLAT]
+    assert _one(rows, side=1, stop=30).exit_price == pytest.approx(99.8)  # bars only
+    r = _fine(rows, _ticks(100.0, 99.9, 99.3, 99.0), side=1, stop=30)
+    assert (r.exit_reason, r.exit_price) == ("stop", pytest.approx(99.3))  # first past
+    m1 = _m1((100, 100.2, 99.9, 99.9), (99.5, 99.6, 99.0, 99.6))  # gap at the open
+    assert _fine(rows, m1, side=1, stop=30).exit_price == pytest.approx(99.5)
+    m1 = _m1((100, 100.2, 99.9, 99.9), (99.9, 99.9, 99.0, 99.6))  # crosses: the level
+    assert _fine(rows, m1, side=1, stop=30).exit_price == pytest.approx(99.8)
+
+
+def test_short_stop_jumped_fills_at_ask():
+    rows = [FLAT, (100, 101, 99.9, 100.5, 10), FLAT]
+    assert _one(rows, side=-1, stop=30).exit_price == pytest.approx(100.3)
+    r = _fine(rows, _ticks(100.0, 100.1, 100.6), side=-1, stop=30)
+    assert (r.exit_reason, r.exit_price) == ("stop", pytest.approx(100.7))
+
+
+def test_target_jumped_fills_better():
+    rows = [FLAT, (100.1, 101, 100.1, 100.9, 10), FLAT]
+    assert _one(rows, side=1, stop=100, tp=50).exit_price == pytest.approx(100.6)
+    r = _fine(rows, _ticks(100.2, 100.9), side=1, stop=100, tp=50)
+    assert (r.exit_reason, r.exit_price) == ("target", pytest.approx(100.9))
+
+
 def test_end_of_data_exit():
     rows = [FLAT, (100, 100.2, 99.9, 100.1, 10), (100.1, 100.3, 100.0, 100.2, 10)]
     t = fast_sim.simulate(_bars(rows), _req(1, 500, exit_bar=50), PT)
